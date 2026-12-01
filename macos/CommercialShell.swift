@@ -148,10 +148,22 @@ private extension Data {
     }
 }
 
+// Keep transient view state on ObservableObject models so command-line builds
+// do not require the SwiftUI State macro plugin shipped by newer SDKs.
+@MainActor
+private final class CommercialViewModel: ObservableObject {
+    @Published var showLicenseSheet = false
+}
+
+@MainActor
+private final class LicenseEntryModel: ObservableObject {
+    @Published var code = ""
+}
+
 struct CommercialRootView: View {
     @AppStorage("onboardingCompletedV1") private var onboardingCompleted = false
     @StateObject private var license = LicenseService.shared
-    @State private var showLicenseSheet = false
+    @StateObject private var model = CommercialViewModel()
 
     var body: some View {
         if onboardingCompleted {
@@ -161,7 +173,7 @@ struct CommercialRootView: View {
                         .foregroundStyle(license.isLicensed ? .green : .secondary)
                     Spacer()
                     Button(license.isLicensed ? "Lizenz anzeigen" : "Lizenz aktivieren …") {
-                        showLicenseSheet = true
+                        model.showLicenseSheet = true
                     }
                     Button("Anleitung") { onboardingCompleted = false }
                 }
@@ -170,10 +182,10 @@ struct CommercialRootView: View {
                 .background(.bar)
                 ContentView()
             }
-            .sheet(isPresented: $showLicenseSheet) { LicenseView() }
+            .sheet(isPresented: $model.showLicenseSheet) { LicenseView() }
         } else {
-            WelcomeView(onStart: { onboardingCompleted = true }, onLicense: { showLicenseSheet = true })
-                .sheet(isPresented: $showLicenseSheet) { LicenseView() }
+            WelcomeView(onStart: { onboardingCompleted = true }, onLicense: { model.showLicenseSheet = true })
+                .sheet(isPresented: $model.showLicenseSheet) { LicenseView() }
         }
     }
 }
@@ -241,7 +253,7 @@ private struct WelcomeView: View {
 private struct LicenseView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var license = LicenseService.shared
-    @State private var code = ""
+    @StateObject private var entry = LicenseEntryModel()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -250,7 +262,7 @@ private struct LicenseView: View {
                 .foregroundStyle(.secondary)
 
             if !license.isLicensed {
-                TextEditor(text: $code)
+                TextEditor(text: $entry.code)
                     .font(.body.monospaced())
                     .frame(minHeight: 110)
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator))
@@ -260,7 +272,7 @@ private struct LicenseView: View {
                 HStack {
                     Spacer()
                     Button("Aktivieren") {
-                        if license.activate(code) { dismiss() }
+                        if license.activate(entry.code) { dismiss() }
                     }
                     .keyboardShortcut(.defaultAction)
                 }

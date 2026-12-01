@@ -53,3 +53,28 @@ Für Produktions-Releases muss derselbe öffentliche Schlüssel in allen ausgeli
 ## Backup-Automatisierung
 
 Die App kann vorhandene lokale Finder-Backups erkennen und anschließend Import und Export automatisieren. Das erstmalige Vertrauen des Geräts, Einschalten der Backup-Verschlüsselung, Festlegen des Kennworts und Starten eines Backups erfolgen über den von Apple vorgesehenen Finder-Ablauf. Für diesen vollständigen Vorgang gibt es keine dokumentierte öffentliche macOS-API, auf die sich eine verkaufbare App stabil stützen sollte.
+
+
+## macOS-Build prüfen
+
+```sh
+./scripts/check-macos-build.sh
+```
+
+Dieser Check kompiliert und linkt dieselben vorbereiteten Swift-Quellen wie der
+Installer, ohne eine App zu installieren oder Lizenzschlüssel anzulegen. Er benötigt
+macOS, Python 3 und die mit `xcode-select` ausgewählten Xcode Command Line Tools.
+Compiler und macOS-SDK werden über `xcrun` ausgewählt; bei Fehlern sollten
+`xcrun swiftc --version`, `xcrun --sdk macosx --show-sdk-path` und `xcode-select -p`
+zusammen geprüft werden. Keine Compiler-/SDK-Dateien aus verschiedenen
+Xcode-Installationen mischen.
+
+Installer und Check setzen das Deployment-Ziel explizit auf macOS 13.0 (wie
+`LSMinimumSystemVersion`). Das ersetzt keinen Laufzeittest auf macOS 13.
+Die CI prüft die Swift-Oberfläche auf macOS 14 und 15.
+
+`exportFormat` liegt als `@Published` im vorhandenen `AppModel`; Picker und
+Export verwenden denselben Wert. Auch die temporären Zustände des Lizenzdialogs
+liegen in `ObservableObject`-Modellen mit `@StateObject`. Dadurch benötigen diese
+Quellen kein `@State` und keinen `SwiftUIMacros.StateMacro`-Plugin. Die
+Onboarding-Einstellung bleibt in `@AppStorage`, die Lizenzprüfung unverändert.

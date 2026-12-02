@@ -82,6 +82,7 @@ final class AppModel: ObservableObject {
     @Published var customerFilter = ""
     @Published var projectFilter = ""
     @Published var directionFilter = "Alle"
+    @Published var exportFormat: ExportFormat = .csv
 
     private var process: Process?
     private var store = PersistentStore()
@@ -92,7 +93,8 @@ final class AppModel: ObservableObject {
     }
 
     var filteredCalls: [StoredCall] {
-        calls.filter { call in
+        let parser = CallTimestampParser()
+        return calls.filter { call in
             contains(call.date, dateFilter) &&
             contains(call.name, nameFilter) &&
             contains(call.phone, phoneFilter) &&
@@ -102,11 +104,12 @@ final class AppModel: ObservableObject {
             (searchText.isEmpty || [call.date, call.time, call.name, call.phone, call.customer, call.project, call.note, call.organization]
                 .joined(separator: " ").localizedCaseInsensitiveContains(searchText))
         }
+        .map { (call: $0, timestamp: parser.parse(date: $0.date, time: $0.time) ?? .distantPast) }
         .sorted { lhs, rhs in
-            let left = lhs.date + " " + lhs.time
-            let right = rhs.date + " " + rhs.time
-            return left > right
+            if lhs.timestamp != rhs.timestamp { return lhs.timestamp > rhs.timestamp }
+            return lhs.call.id < rhs.call.id
         }
+        .map { $0.call }
     }
 
     var selectedCall: StoredCall? {
@@ -454,7 +457,6 @@ enum ExportFormat: String, CaseIterable, Identifiable {
 
 struct ContentView: View {
     @StateObject private var model = AppModel()
-    @State private var exportFormat: ExportFormat = .csv
 
     var body: some View {
         VStack(spacing: 0) {
@@ -523,8 +525,8 @@ struct ContentView: View {
             }
             HStack {
                 Spacer()
-                Picker("Format", selection: $exportFormat) { ForEach(ExportFormat.allCases) { Text($0.rawValue).tag($0) } }.frame(width: 120)
-                Button("Gefilterte Ansicht exportieren …") { model.exportFiltered(format: exportFormat) }
+                Picker("Format", selection: $model.exportFormat) { ForEach(ExportFormat.allCases) { Text($0.rawValue).tag($0) } }.frame(width: 120)
+                Button("Gefilterte Ansicht exportieren …") { model.exportFiltered(format: model.exportFormat) }
             }
         }.padding(10)
     }
@@ -563,7 +565,18 @@ struct ContentView: View {
                     Spacer()
                 }.padding(14)
             } else {
-                ContentUnavailableView("Kein Telefonat ausgewählt", systemImage: "phone", description: Text("Wähle eine Zeile aus, um Kunde und Projekt zuzuordnen."))
+                if #available(macOS 14.0, *) {
+                    ContentUnavailableView("Kein Telefonat ausgewählt", systemImage: "phone", description: Text("Wähle eine Zeile aus, um Kunde und Projekt zuzuordnen."))
+                } else {
+                    VStack(spacing: 12) {
+                        Image(systemName: "phone").font(.largeTitle)
+                        Text("Kein Telefonat ausgewählt").font(.headline)
+                        Text("Wähle eine Zeile aus, um Kunde und Projekt zuzuordnen.")
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding()
+                }
             }
         }
     }

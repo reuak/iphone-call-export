@@ -84,6 +84,7 @@ xcrun swiftc \
   -framework Security \
   "$PATCHED_SWIFT" \
   "$ROOT_DIR/macos/CommercialShell.swift" \
+  "$ROOT_DIR/macos/CallTimestampParser.swift" \
   -o "$MACOS_DIR/iPhone Call Export"
 chmod 700 "$MACOS_DIR/iPhone Call Export"
 

@@ -93,7 +93,8 @@ final class AppModel: ObservableObject {
     }
 
     var filteredCalls: [StoredCall] {
-        calls.filter { call in
+        let parser = CallTimestampParser()
+        return calls.filter { call in
             contains(call.date, dateFilter) &&
             contains(call.name, nameFilter) &&
             contains(call.phone, phoneFilter) &&
@@ -103,11 +104,12 @@ final class AppModel: ObservableObject {
             (searchText.isEmpty || [call.date, call.time, call.name, call.phone, call.customer, call.project, call.note, call.organization]
                 .joined(separator: " ").localizedCaseInsensitiveContains(searchText))
         }
+        .map { (call: $0, timestamp: parser.parse(date: $0.date, time: $0.time) ?? .distantPast) }
         .sorted { lhs, rhs in
-            let left = lhs.date + " " + lhs.time
-            let right = rhs.date + " " + rhs.time
-            return left > right
+            if lhs.timestamp != rhs.timestamp { return lhs.timestamp > rhs.timestamp }
+            return lhs.call.id < rhs.call.id
         }
+        .map { $0.call }
     }
 
     var selectedCall: StoredCall? {

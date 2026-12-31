@@ -153,6 +153,7 @@ private extension Data {
 @MainActor
 private final class CommercialViewModel: ObservableObject {
     @Published var showLicenseSheet = false
+    @Published var showBackupSheet = false
 }
 
 @MainActor
@@ -163,90 +164,50 @@ private final class LicenseEntryModel: ObservableObject {
 struct CommercialRootView: View {
     @AppStorage("onboardingCompletedV1") private var onboardingCompleted = false
     @StateObject private var license = LicenseService.shared
-    @StateObject private var model = CommercialViewModel()
+    @StateObject private var presentation = CommercialViewModel()
+    @StateObject private var app = AppModel()
 
     var body: some View {
-        if onboardingCompleted {
-            VStack(spacing: 0) {
-                HStack {
-                    Label(license.statusText, systemImage: license.isLicensed ? "checkmark.seal.fill" : "lock.open")
-                        .foregroundStyle(license.isLicensed ? .green : .secondary)
-                    Spacer()
-                    Button(license.isLicensed ? "Lizenz anzeigen" : "Lizenz aktivieren …") {
-                        model.showLicenseSheet = true
+        Group {
+            if onboardingCompleted {
+                VStack(spacing: 0) {
+                    HStack {
+                        Label(license.statusText, systemImage: license.isLicensed ? "checkmark.seal.fill" : "lock.open")
+                            .foregroundStyle(license.isLicensed ? .green : .secondary)
+                        Spacer()
+                        Button(license.isLicensed ? "Lizenz anzeigen" : "Lizenz aktivieren …") {
+                            presentation.showLicenseSheet = true
+                        }
+                        Button("Anleitung") { presentation.showBackupSheet = true }
+                            .disabled(app.isRunning)
                     }
-                    Button("Anleitung") { onboardingCompleted = false }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(.bar)
+                    ContentView(model: app, importPresented: presentation.showBackupSheet, onImport: {
+                        presentation.showBackupSheet = true
+                    })
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(.bar)
-                ContentView()
-            }
-            .sheet(isPresented: $model.showLicenseSheet) { LicenseView() }
-        } else {
-            WelcomeView(onStart: { onboardingCompleted = true }, onLicense: { model.showLicenseSheet = true })
-                .sheet(isPresented: $model.showLicenseSheet) { LicenseView() }
-        }
-    }
-}
-
-private struct WelcomeView: View {
-    let onStart: () -> Void
-    let onLicense: () -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 28) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("iPhone-Anrufliste exportieren")
-                    .font(.largeTitle.bold())
-                Text("Drei Schritte – die Daten bleiben auf diesem Mac.")
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack(alignment: .top, spacing: 22) {
-                step(number: "1", icon: "cable.connector", title: "iPhone verbinden", text: "Verbinde das iPhone per Kabel mit dem Mac und bestätige bei Bedarf „Diesem Computer vertrauen“.")
-                step(number: "2", icon: "externaldrive.badge.plus", title: "Backup erstellen", text: "Öffne das iPhone im Finder, aktiviere „Lokales Backup verschlüsseln“, vergib ein Kennwort und klicke auf „Backup jetzt erstellen“.")
-                step(number: "3", icon: "tablecells", title: "Anrufe exportieren", text: "Die App findet das Backup, liest neue Telefonate ein und exportiert die gefilterte Ansicht als PDF, Excel oder CSV.")
-            }
-
-            GroupBox {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: "info.circle.fill").foregroundStyle(.blue)
-                    Text("Das Erstellen und erstmalige Verschlüsseln eines Finder-Backups kann nicht über eine von Apple dokumentierte öffentliche Schnittstelle vollständig im Hintergrund gesteuert werden. Die App öffnet deshalb den Finder-Ablauf und übernimmt anschließend Erkennung, Import und Export.")
-                        .foregroundStyle(.secondary)
+                .sheet(isPresented: $presentation.showBackupSheet, onDismiss: { app.password = "" }) {
+                    BackupImportView(model: app, firstStart: false, onContinue: { presentation.showBackupSheet = false })
                 }
-                .padding(4)
-            }
-
-            HStack {
-                Button("Lizenz aktivieren …", action: onLicense)
-                Spacer()
-                Button("Start", action: onStart)
-                    .keyboardShortcut(.defaultAction)
-                    .controlSize(.large)
+            } else {
+                VStack(spacing: 0) {
+                    BackupImportView(model: app, firstStart: true, onContinue: {
+                        app.password = ""
+                        onboardingCompleted = true
+                    })
+                    HStack {
+                        Spacer()
+                        Button("Lizenz aktivieren …") { presentation.showLicenseSheet = true }
+                            .disabled(app.isRunning)
+                    }
+                    .padding(.horizontal, 28)
+                    .padding(.bottom, 16)
+                }
             }
         }
-        .padding(36)
-        .frame(minWidth: 920, minHeight: 560)
-    }
-
-    private func step(number: String, icon: String, title: String, text: String) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text(number)
-                    .font(.headline)
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(.tint))
-                    .foregroundStyle(.white)
-                Image(systemName: icon).font(.title2)
-            }
-            Text(title).font(.title3.bold())
-            Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(18)
-        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 14))
+        .sheet(isPresented: $presentation.showLicenseSheet) { LicenseView() }
     }
 }
 
@@ -270,6 +231,8 @@ private struct LicenseView: View {
                     Text(license.activationError).foregroundStyle(.red)
                 }
                 HStack {
+                    Button("Abbrechen", role: .cancel) { dismiss() }
+                        .keyboardShortcut(.cancelAction)
                     Spacer()
                     Button("Aktivieren") {
                         if license.activate(entry.code) { dismiss() }

@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 struct BackupItem: Identifiable, Hashable {
-    let id = UUID()
+    var id: URL { path }
     let path: URL
     let deviceName: String
     let iosVersion: String
@@ -17,7 +17,7 @@ struct BackupItem: Identifiable, Hashable {
         formatter.dateStyle = .medium
         formatter.timeStyle = .short
         let encryption = encrypted == true ? "verschlüsselt" : (encrypted == false ? "nicht verschlüsselt" : "Verschlüsselung unbekannt")
-        return "iOS \(iosVersion.isEmpty ? "unbekannt" : iosVersion) · \(encryption) · \(formatter.string(from: modified))"
+        return "iOS \(iosVersion.isEmpty ? "unbekannt" : iosVersion) · \(encryption) · Ordnerstand: \(formatter.string(from: modified))"
     }
 }
 
@@ -72,6 +72,7 @@ final class AppModel: ObservableObject {
     @Published var errorMessage = ""
     @Published var showDifferentDeviceWarning = false
     @Published var pendingDifferentDevice: BackupItem?
+    @Published var lastImportResult: String?
 
     @Published var calls: [StoredCall] = []
     @Published var selectedCallID: String?
@@ -85,6 +86,8 @@ final class AppModel: ObservableObject {
     @Published var exportFormat: ExportFormat = .csv
 
     private var process: Process?
+    private var backupSearchRoot = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/MobileSync/Backup", isDirectory: true)
     private var store = PersistentStore()
 
     init() {
@@ -117,20 +120,31 @@ final class AppModel: ObservableObject {
         return calls.first(where: { $0.id == selectedCallID })
     }
 
+    var requiresBackupPassword: Bool { selectedBackup?.encrypted != false }
+
+    var canImportBackup: Bool {
+        !isRunning && selectedBackup != nil && (!requiresBackupPassword || !password.isEmpty)
+    }
+
+    func selectBackup(_ backup: BackupItem?) {
+        guard !isRunning else { return }
+        if selectedBackup?.path != backup?.path || backup?.encrypted == false { password = "" }
+        selectedBackup = backup
+        lastImportResult = nil
+    }
+
     func refreshBackups() {
-        let root = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/MobileSync/Backup", isDirectory: true)
-        backups = scanBackups(in: root)
-        if selectedBackup == nil || !backups.contains(where: { $0.deviceIdentifier == selectedBackup?.deviceIdentifier && $0.path == selectedBackup?.path }) {
-            selectedBackup = backups.first
-        }
+        guard !isRunning else { return }
+        backups = scanBackups(in: backupSearchRoot)
+        let refreshed = backups.first(where: { $0.path == selectedBackup?.path && $0.deviceIdentifier == selectedBackup?.deviceIdentifier })
+        selectBackup(refreshed ?? backups.first)
 
         if let newest = backups.first {
             let previous = store.imports
                 .filter { $0.deviceIdentifier == newest.deviceIdentifier }
                 .max(by: { $0.backupModified < $1.backupModified })
             if previous == nil {
-                status = calls.isEmpty ? "Neues Backup gefunden – zum Einlesen Passwort eingeben" : "Backup eines noch nicht importierten Geräts gefunden"
+                status = calls.isEmpty ? "Lokales Backup gefunden – bereit zum Einlesen" : "Backup eines noch nicht importierten Geräts gefunden"
             } else if newest.modified > (previous?.backupModified ?? .distantPast) {
                 status = "Neueres Backup gefunden – neue Anrufe können ergänzt werden"
             } else {
@@ -141,7 +155,15 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func useDefaultBackupFolder() {
+        guard !isRunning else { return }
+        backupSearchRoot = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/MobileSync/Backup", isDirectory: true)
+        refreshBackups()
+    }
+
     func chooseBackupFolder() {
+        guard !isRunning else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -151,11 +173,13 @@ final class AppModel: ObservableObject {
         if panel.runModal() == .OK, let url = panel.url {
             let found = scanBackups(in: url)
             if found.isEmpty, let item = readBackup(at: url) {
+                backupSearchRoot = url
                 backups = [item]
-                selectedBackup = item
+                selectBackup(item)
             } else if !found.isEmpty {
+                backupSearchRoot = url
                 backups = found
-                selectedBackup = found.first
+                selectBackup(found.first)
             } else {
                 presentError("Im ausgewählten Ordner wurde kein gültiges iPhone-Backup mit Manifest.plist gefunden.")
             }
@@ -163,8 +187,11 @@ final class AppModel: ObservableObject {
     }
 
     func importSelectedBackup(forceDifferentDevice: Bool = false) {
+        guard !isRunning else { return }
+        lastImportResult = nil
+        password = selectedBackup?.encrypted == false ? "" : password
         guard let backup = selectedBackup else { presentError("Bitte zuerst ein Backup auswählen."); return }
-        guard !password.isEmpty else { presentError("Bitte das Backup-Passwort eingeben."); return }
+        if backup.encrypted != false && password.isEmpty { presentError("Bitte das Backup-Passwort eingeben."); return }
 
         let knownDevices = Set(store.imports.map(\.deviceIdentifier).filter { !$0.isEmpty })
         if !forceDifferentDevice && !knownDevices.isEmpty && !knownDevices.contains(backup.deviceIdentifier) {
@@ -221,7 +248,7 @@ final class AppModel: ObservableObject {
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("iphone-call-export-\(UUID().uuidString).csv")
         isRunning = true
-        status = "Backup wird entschlüsselt und eingelesen …"
+        status = backup.encrypted == false ? "Unverschlüsseltes Backup wird eingelesen …" : "Backup wird entschlüsselt und eingelesen …"
         log = ""
 
         let task = Process()
@@ -250,7 +277,9 @@ final class AppModel: ObservableObject {
                 defer { try? FileManager.default.removeItem(at: tempURL); self?.process = nil }
                 guard process.terminationStatus == 0 else {
                     self?.status = "Import fehlgeschlagen"
-                    self?.presentError("Das Backup konnte nicht eingelesen werden. Details stehen im Protokoll.")
+                    self?.presentError(backup.encrypted == false
+                        ? "Das Backup konnte nicht eingelesen werden. Prüfe den Zugriff auf den Backup-Ordner und ob das Backup vollständig ist. Weitere Details stehen im Protokoll."
+                        : "Das Backup konnte nicht eingelesen werden. Prüfe das Backup-Passwort (nicht den iPhone-Code) und versuche es erneut. Weitere Details stehen im Protokoll.")
                     return
                 }
                 do {
@@ -265,7 +294,9 @@ final class AppModel: ObservableObject {
                     ))
                     self?.saveStore()
                     self?.status = added == 0 ? "Keine neuen Telefonate gefunden" : "\(added) neue Telefonate ergänzt"
+                    self?.lastImportResult = self?.status
                 } catch {
+                    self?.status = "Import fehlgeschlagen"
                     self?.presentError("Die exportierten Daten konnten nicht übernommen werden: \(error.localizedDescription)")
                 }
             }
@@ -278,6 +309,8 @@ final class AppModel: ObservableObject {
             try? input.fileHandleForWriting.close()
         } catch {
             isRunning = false
+            status = "Import fehlgeschlagen"
+            password = ""
             presentError("Die Export-Komponente konnte nicht gestartet werden: \(error.localizedDescription)")
         }
     }
@@ -455,14 +488,164 @@ enum ExportFormat: String, CaseIterable, Identifiable {
     var fileExtension: String { self == .excel ? "xls" : rawValue.lowercased() }
 }
 
+@MainActor
+final class BackupPresentation: ObservableObject {
+    @Published var showBackup = false
+}
+
+struct BackupImportView: View {
+    @ObservedObject var model: AppModel
+    let firstStart: Bool
+    let onContinue: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(firstStart ? "Willkommen bei iPhone Call Export" : "Backup einlesen")
+                    .font(.largeTitle.bold())
+                Text("Übernimm deine Telefonate aus einem lokalen iPhone-Backup. Die Daten bleiben auf diesem Mac.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if model.backups.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("Noch kein Backup gefunden", systemImage: "externaldrive.badge.questionmark")
+                                .font(.headline)
+                            Text("Erstelle zuerst ein lokales Backup im Finder. Wenn du bereits eines hast, wähle den Ordner aus oder suche erneut. macOS kann für den Zugriff eine Berechtigung anfordern.")
+                                .foregroundStyle(.secondary)
+                            finderInstructions
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("1. Backup auswählen", systemImage: "externaldrive")
+                                .font(.headline)
+                            Picker("iPhone", selection: Binding(get: { model.selectedBackup }, set: { model.selectBackup($0) })) {
+                                ForEach(model.backups) { backup in
+                                    Text("\(backup.title) · \(backup.subtitle)").tag(Optional(backup))
+                                }
+                            }
+                            .disabled(model.isRunning)
+                            if let backup = model.selectedBackup {
+                                Text(backup.subtitle).font(.callout).foregroundStyle(.secondary)
+                            }
+                            DisclosureGroup("Neues Backup erstellen") { finderInstructions.padding(.top, 8) }
+                        }
+                    }
+
+                    HStack {
+                        Button { model.refreshBackups() } label: { Label("Erneut suchen", systemImage: "arrow.clockwise") }
+                        Button("Backup-Ordner auswählen …") { model.chooseBackupFolder() }
+                        Button("Standardordner") { model.useDefaultBackupFolder() }
+                    }
+                    .disabled(model.isRunning)
+
+                    if model.selectedBackup != nil {
+                        Divider()
+                        VStack(alignment: .leading, spacing: 10) {
+                            Label("2. Telefonate einlesen", systemImage: "phone.arrow.down.left")
+                                .font(.headline)
+                            if model.requiresBackupPassword {
+                                SecureField("Passwort des Finder-Backups", text: $model.password)
+                                    .textFieldStyle(.roundedBorder)
+                                    .frame(maxWidth: 340)
+                                    .disabled(model.isRunning)
+                                Text("Das ist das Passwort des lokalen Backups, nicht der iPhone-Entsperrcode oder das Apple-Account-Passwort.")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Label("Für dieses Backup ist kein Passwort erforderlich.", systemImage: "checkmark.circle")
+                                    .foregroundStyle(.secondary)
+                            }
+                            Toggle("Kontaktnamen zuordnen", isOn: $model.matchContacts)
+                                .toggleStyle(.checkbox)
+                                .disabled(model.isRunning)
+                            HStack {
+                                Button("Telefonate einlesen") { model.importSelectedBackup() }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.large)
+                                    .disabled(!model.canImportBackup)
+                                if model.isRunning {
+                                    ProgressView().controlSize(.small)
+                                    Text(model.status).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+
+                    if let result = model.lastImportResult {
+                        Label(result + " · \(model.calls.count) Telefonate in der Anrufliste", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                    }
+                    if !model.log.isEmpty {
+                        DisclosureGroup("Importprotokoll") {
+                            ScrollView { Text(model.log).font(.caption.monospaced()).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                                .frame(height: 110)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            Divider()
+            HStack {
+                if !model.calls.isEmpty {
+                    Text("\(model.calls.count) Telefonate in der Anrufliste").foregroundStyle(.secondary)
+                }
+                Spacer()
+                if firstStart {
+                    Button(model.calls.isEmpty && model.lastImportResult == nil ? "Ohne Import fortfahren" : "Anrufliste öffnen", action: onContinue)
+                        .disabled(model.isRunning)
+                        .controlSize(.large)
+                } else {
+                    Button("Schließen", action: onContinue)
+                        .keyboardShortcut(.cancelAction)
+                        .disabled(model.isRunning)
+                        .controlSize(.large)
+                }
+            }
+        }
+        .padding(28)
+        .frame(minWidth: 720, idealWidth: 780, minHeight: 540, idealHeight: 620)
+        .interactiveDismissDisabled(model.isRunning)
+        .alert("Backup einlesen", isPresented: $model.showError) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(model.errorMessage) }
+        .alert("Anderes iPhone erkannt", isPresented: $model.showDifferentDeviceWarning) {
+            Button("Abbrechen", role: .cancel) {}
+            Button("Als weiteres Gerät importieren") { model.confirmDifferentDeviceImport() }
+        } message: {
+            Text("Das ausgewählte Backup gehört nicht zu einem bisher importierten Gerät. Die Anrufe werden separat gespeichert.")
+        }
+    }
+
+    private var finderInstructions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("1. Verbinde dein iPhone mit dem Mac und bestätige bei Bedarf „Diesem Computer vertrauen“.")
+            Text("2. Wähle dein iPhone in der Finder-Seitenleiste unter „Orte“. Wähle unter „Allgemein“ die Sicherung aller Daten auf diesem Mac. Aktiviere „Lokales Backup verschlüsseln“ und merke dir das Passwort.")
+            Text("3. Klicke im Finder auf „Backup jetzt erstellen“. Wenn das Backup fertig ist, kehre hierher zurück und klicke auf „Erneut suchen“.")
+            Button { _ = NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser) } label: {
+                Label("Finder öffnen", systemImage: "folder")
+            }
+            .help("Öffnet ein Finder-Fenster. Wähle darin dein angeschlossenes iPhone.")
+            Text("Das Backup wird im Finder erstellt, nicht durch diese App.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .disabled(model.isRunning)
+    }
+}
+
 struct ContentView: View {
-    @StateObject private var model = AppModel()
+    @ObservedObject var model: AppModel
+    let importPresented: Bool
+    let onImport: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider()
-            importBar
             Divider()
             filterBar
             Divider()
@@ -475,8 +658,8 @@ struct ContentView: View {
             footer
         }
         .frame(minWidth: 1150, minHeight: 700)
-        .alert("iPhone Call Export", isPresented: $model.showError) { Button("OK", role: .cancel) {} } message: { Text(model.errorMessage) }
-        .alert("Anderes iPhone erkannt", isPresented: $model.showDifferentDeviceWarning) {
+        .alert("iPhone Call Export", isPresented: Binding(get: { !importPresented && model.showError }, set: { model.showError = $0 })) { Button("OK", role: .cancel) {} } message: { Text(model.errorMessage) }
+        .alert("Anderes iPhone erkannt", isPresented: Binding(get: { !importPresented && model.showDifferentDeviceWarning }, set: { model.showDifferentDeviceWarning = $0 })) {
             Button("Abbrechen", role: .cancel) {}
             Button("Als weiteres Gerät importieren") { model.confirmDifferentDeviceImport() }
         } message: {
@@ -492,22 +675,10 @@ struct ContentView: View {
             }
             Spacer()
             Text("\(model.filteredCalls.count) von \(model.calls.count)").monospacedDigit()
+            Button(action: onImport) { Label("Backup einlesen …", systemImage: "square.and.arrow.down") }
+                .disabled(model.isRunning)
+                .buttonStyle(.borderedProminent)
         }.padding(16)
-    }
-
-    private var importBar: some View {
-        HStack(spacing: 10) {
-            Picker("Backup", selection: $model.selectedBackup) {
-                ForEach(model.backups) { backup in Text("\(backup.title) · \(backup.subtitle)").tag(Optional(backup)) }
-            }.frame(minWidth: 350)
-            Button("Ordner …") { model.chooseBackupFolder() }
-            Button("Prüfen") { model.refreshBackups() }
-            Toggle("Kontakte", isOn: $model.matchContacts).toggleStyle(.checkbox)
-            SecureField("Backup-Passwort", text: $model.password).frame(width: 180)
-            Button(model.isRunning ? "Läuft …" : "Backup einlesen") { model.importSelectedBackup() }
-                .disabled(model.isRunning || model.selectedBackup == nil)
-            if model.isRunning { ProgressView().controlSize(.small) }
-        }.padding(12)
     }
 
     private var filterBar: some View {
@@ -595,8 +766,16 @@ struct ContentView: View {
 
 @main
 struct IPhoneCallExportApp: App {
+    @StateObject private var model = AppModel()
+    @StateObject private var presentation = BackupPresentation()
+
     var body: some Scene {
-        WindowGroup { ContentView() }
+        WindowGroup {
+            ContentView(model: model, importPresented: presentation.showBackup, onImport: { presentation.showBackup = true })
+                .sheet(isPresented: $presentation.showBackup, onDismiss: { model.password = "" }) {
+                    BackupImportView(model: model, firstStart: false, onContinue: { presentation.showBackup = false })
+                }
+        }
         .windowStyle(.titleBar)
     }
 }

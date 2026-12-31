@@ -3,23 +3,17 @@
 from pathlib import Path
 import sys
 source = Path(sys.argv[1]).read_text()
-source = source.replace(
-    'guard !password.isEmpty else { presentError("Bitte das Backup-Passwort eingeben."); return }',
-    'if backup.encrypted != false && password.isEmpty { presentError("Bitte das Backup-Passwort eingeben."); return }'
-)
-source = source.replace(
-    'status = "Backup wird entschlüsselt und eingelesen …"',
-    'status = backup.encrypted == false ? "Unverschlüsseltes Backup wird eingelesen …" : "Backup wird entschlüsselt und eingelesen …"'
-)
-source = source.replace(
-    'SecureField("Backup-Passwort", text: $model.password)',
-    'SecureField(model.selectedBackup?.encrypted == false ? "Kein Passwort erforderlich" : "Backup-Passwort", text: $model.password)\n                        .disabled(model.selectedBackup?.encrypted == false)'
-)
+export_guard = 'let rows = filteredCalls\n        guard !rows.isEmpty else { presentError("Die gefilterte Ansicht enthält keine Telefonate."); return }'
+if source.count(export_guard) != 1:
+    raise SystemExit("Export-Schutz konnte nicht eindeutig eingebaut werden")
 source = source.replace(
     'let rows = filteredCalls\n        guard !rows.isEmpty else { presentError("Die gefilterte Ansicht enthält keine Telefonate."); return }',
     'let rows = filteredCalls\n        guard !rows.isEmpty else { presentError("Die gefilterte Ansicht enthält keine Telefonate."); return }\n        if rows.count > 100 && !LicenseService.shared.isLicensed {\n            presentError("Die Testversion exportiert höchstens 100 Einträge. Bitte enger filtern oder einen gültigen Lizenzcode aktivieren.")\n            return\n        }'
 )
-source = source.replace('@main\nstruct IPhoneCallExportApp: App {', 'struct LegacyIPhoneCallExportApp: App {')
+legacy_main = '@main\nstruct IPhoneCallExportApp: App {'
+if source.count(legacy_main) != 1:
+    raise SystemExit("App-Einstieg konnte nicht eindeutig eingebaut werden")
+source = source.replace(legacy_main, 'struct LegacyIPhoneCallExportApp: App {')
 old_pdf = '''        let operation = NSPrintOperation.pdfOperation(with: textView, inside: textView.bounds, to: url, printInfo: printInfo)
         operation.showsPrintPanel = false
         operation.showsProgressPanel = false

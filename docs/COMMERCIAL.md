@@ -71,7 +71,7 @@ Xcode-Installationen mischen.
 
 Installer und Check setzen das Deployment-Ziel explizit auf macOS 13.0 (wie
 `LSMinimumSystemVersion`). Das ersetzt keinen Laufzeittest auf macOS 13.
-Die CI prüft die Swift-Oberfläche auf macOS 14 und 15.
+Die CI prüft die Swift-Oberfläche auf macOS 15 und 26.
 
 `exportFormat` liegt als `@Published` im vorhandenen `AppModel`; Picker und
 Export verwenden denselben Wert. Auch die temporären Zustände des Lizenzdialogs
